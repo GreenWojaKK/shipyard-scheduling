@@ -3,6 +3,16 @@ name = "yard"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "yard"
+
+[[bin]]
+name = "yard-replay"
+path = "src/bin/yard-replay.rs"
+required-features = ["l2o"]
+
+[features]
+crossover = []
+l2o = ["rand_pcg/serde"]
 
 [dependencies]
 anyhow = "1"
@@ -13,3 +23,5 @@ libloading = "0.8"
 prost = "0.14"
 rand = "0.8"
 rand_chacha = "0.3"
+rand_pcg = "=0.9.0"
+geo = { version = "0.30", default-features = false }

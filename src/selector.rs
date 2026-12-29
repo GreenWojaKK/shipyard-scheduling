@@ -1,12 +1,16 @@
 use crate::model::*;
+use crate::prepare::Prepared;
 use serde::{Deserialize, Serialize};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Strategy {
     Light,
     Medium,
     Heavy,
+    Expanding,
 }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Portfolio {
@@ -50,6 +54,10 @@ pub fn select_portfolio(demand_ratio: f64) -> Portfolio {
     }
 }
 
+pub(crate) fn congested(demand_ratio: f64, pressure: f64) -> bool {
+    demand_ratio < 0.6 && pressure >= 0.93
+}
+
 /// 지정한 전략이 없으면 면적 수요와 worker별 초기 배치의 혼잡도를 반영한다.
 pub fn select_strategy(
     demand_ratio: f64,
@@ -59,15 +67,16 @@ pub fn select_strategy(
 ) -> Strategy {
     forced.unwrap_or(if demand_ratio >= 0.7 {
         Strategy::Heavy
-    } else if demand_ratio >= 0.6 || (!ignore_pressure && pressure >= 0.93) {
+    } else if demand_ratio >= 0.6 || (!ignore_pressure && congested(demand_ratio, pressure)) {
         Strategy::Medium
     } else {
         Strategy::Light
     })
 }
-pub(crate) fn measure(p: &Prepared, a: &[Assignment], scale: f64) -> (Vec<f64>, f64) {
+
+pub(crate) fn estimate_capacity(p: &Prepared, a: &[Assignment], scale: f64) -> (Vec<f64>, f64) {
     let horizon = a.iter().map(|x| x.exit as usize).max().unwrap() + 1;
-    let mut alpha = vec![];
+    let mut capacity_ratio = vec![];
     let mut usable = 0.;
     for (j, bay) in p.bays.iter().enumerate() {
         let mut occupied = vec![0.; horizon];
@@ -83,8 +92,8 @@ pub(crate) fn measure(p: &Prepared, a: &[Assignment], scale: f64) -> (Vec<f64>, 
                     *v += p.area[i]
                 }
             }
-            let b = &p.meta[i];
-            let gate = b.r.max(b.d - b.p);
+            let b = &p.blocks[i];
+            let gate = b.release_time.max(b.due_date - b.processing_time);
             if gate < x.entry {
                 congested[gate as usize..x.entry as usize].fill(true)
             }
@@ -101,11 +110,11 @@ pub(crate) fn measure(p: &Prepared, a: &[Assignment], scale: f64) -> (Vec<f64>, 
             0.72
         };
         let v = (cap * scale).clamp(0.25, 1.);
-        alpha.push(v);
+        capacity_ratio.push(v);
         usable += v * bay.area();
     }
     (
-        alpha,
+        capacity_ratio,
         p.demand_ratio * p.bays.iter().map(Bay::area).sum::<f64>() / usable,
     )
 }

@@ -1,17 +1,26 @@
 use crate::{
+    placement::StartPolicy,
     planning,
-    search::{lr_feedback, reinsertion_sweep},
+    search::{
+        lr::{self, RestartPolicy},
+        reinsertion,
+    },
     worker::*,
 };
 use anyhow::Result;
-pub fn run(w: &mut Worker, l: Limit) -> Result<()> {
+
+pub fn run(w: &mut Worker, l: Budget) -> Result<()> {
+    let cfg = LrConfig {
+        starts: StartPolicy::TargetWithFloor,
+        ..w.config.lr
+    };
     if w.available(l) {
-        let alpha = w.alpha.iter().sum::<f64>() / w.alpha.len() as f64;
-        let plan = planning::greedy(w.p, alpha);
-        lr_feedback::realize(w, l, &plan, 0, "greedy");
+        let ratio = w.capacity_ratio.iter().sum::<f64>() / w.capacity_ratio.len() as f64;
+        let plan = planning::greedy(w.problem, ratio);
+        lr::place_plan(w, l, &plan, cfg, 0, "greedy");
         w.progress("greedy");
     }
-    lr_feedback::run(w, w.fraction(l, 0.9), 200);
-    reinsertion_sweep(w, l);
+    lr::run(w, w.fraction(l, 0.9), cfg, RestartPolicy::Restart);
+    reinsertion::run(w, l);
     Ok(())
 }

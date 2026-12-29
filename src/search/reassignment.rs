@@ -1,10 +1,16 @@
-use super::*;
+use super::bay_moves::neighbors;
 use crate::model::*;
+use crate::prepare::Prepared;
+use crate::{
+    cpsat::{CpSatSolver, Model},
+    worker::*,
+};
+use anyhow::Result;
 use std::collections::BTreeSet;
 
 /// Choose target bays subject to mandatory and smoothed area bounds.
 pub fn plan_bays(
-    sat: &Sat,
+    sat: &CpSatSolver,
     p: &Prepared,
     layout: &[Assignment],
     seconds: f64,
@@ -34,20 +40,25 @@ pub fn plan_bays(
     model.balance(loads, &vec![0; m], p.weights.w2 as i64, &mut obj);
     for smooth in [false, true] {
         let windows = p
-            .meta
+            .blocks
             .iter()
             .enumerate()
             .map(|(i, b)| {
                 let area = (p.area[i] * 100.).round_ties_even();
                 if smooth {
-                    let end = b.d.max(b.r + b.p);
+                    let end = b.due_date.max(b.release_time + b.processing_time);
                     (
-                        b.r,
+                        b.release_time,
                         end,
-                        (area * b.p as f64 / (end - b.r) as f64).round_ties_even() as i64,
+                        (area * b.processing_time as f64 / (end - b.release_time) as f64)
+                            .round_ties_even() as i64,
                     )
                 } else {
-                    (b.d - b.p, b.r + b.p, area as i64)
+                    (
+                        b.due_date - b.processing_time,
+                        b.release_time + b.processing_time,
+                        area as i64,
+                    )
                 }
             })
             .collect::<Vec<_>>();
@@ -84,4 +95,35 @@ pub fn plan_bays(
             .map(|(i, row)| p.fits[i][row.iter().position(|&v| sol[v as usize] == 1).unwrap()])
             .collect()
     }))
+}
+
+pub fn reassign_bays(w: &mut Worker, l: Budget) -> Result<bool> {
+    let Some(sat) = w.sat else { return Ok(false) };
+    let s = &w.best.score;
+    if s.objective <= 0.
+        || w.problem.weights.w3 * s.preference_loss < 0.3 * s.objective
+        || !w.available(l)
+    {
+        return Ok(false);
+    }
+    let before = s.objective;
+    w.steps += 1;
+    if let Some(target) = plan_bays(sat, w.problem, &w.best.layout, l.remaining().min(6.))? {
+        for (i, &j) in target.iter().enumerate() {
+            if !w.available(l) {
+                break;
+            }
+            if j == w.best.layout[i].bay {
+                continue;
+            }
+            let a = w.best.layout.clone();
+            let moves = [(i, j)];
+            let ids = neighbors(w.problem, &a, &moves, 10);
+            if let Some(c) = w.reinsert(l, &ids, &a, &moves) {
+                w.offer(&c, "reassign_bays");
+            }
+        }
+    }
+    w.progress("reassign_bays");
+    Ok(w.best.score.objective < before)
 }

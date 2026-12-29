@@ -1,4 +1,4 @@
-use super::{neighbors, ranked_moves};
+use super::bay_moves::{neighbors, ranked_moves};
 use crate::{
     model::*,
     scheduling::{retime, Timing},
@@ -11,7 +11,7 @@ fn fingerprint(a: &[Assignment]) -> Vec<usize> {
 }
 
 /// Search near a latest-feasible schedule. Keep the best separately from the non-strict walk.
-pub fn run(w: &mut Worker, l: Limit) {
+pub fn run(w: &mut Worker, l: Budget) {
     let mut current = w.best.clone();
     let mut seen = HashSet::from([fingerprint(&current.layout)]);
     for round in 0..64 {
@@ -19,13 +19,18 @@ pub fn run(w: &mut Worker, l: Limit) {
             break;
         }
         let base = if current.score.tardiness == 0 {
-            retime(w.p, &mut w.engine, current.layout.clone(), Timing::Latest)
-                .map(|r| r.0)
-                .unwrap_or_else(|_| current.layout.clone())
+            retime(
+                w.problem,
+                &mut w.cache,
+                current.layout.clone(),
+                Timing::Latest,
+            )
+            .map(|r| r.0)
+            .unwrap_or_else(|_| current.layout.clone())
         } else {
             current.layout.clone()
         };
-        let options = ranked_moves(w.p, &base, w.trace.config.seed.wrapping_add(round));
+        let options = ranked_moves(w.problem, &base, w.config.seed.wrapping_add(round));
         let mut chosen: Option<Candidate> = None;
         let mut attempts = 0;
         for &anchor in options.iter().take(12) {
@@ -34,7 +39,7 @@ pub fn run(w: &mut Worker, l: Limit) {
             }
             let mut pair = base.clone();
             pair[anchor.0].bay = anchor.1;
-            let companions = ranked_moves(w.p, &pair, round);
+            let companions = ranked_moves(w.problem, &pair, round);
             let proposals = std::iter::once(vec![anchor]).chain(
                 companions
                     .into_iter()
@@ -46,7 +51,7 @@ pub fn run(w: &mut Worker, l: Limit) {
                 if !w.available(l) {
                     break;
                 }
-                let mut ids = neighbors(w.p, &base, &moves, 10);
+                let mut ids = neighbors(w.problem, &base, &moves, 10);
                 if attempts % 2 == 1 {
                     ids.rotate_left(moves.len());
                 }

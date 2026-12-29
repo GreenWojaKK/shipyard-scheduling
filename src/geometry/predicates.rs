@@ -619,13 +619,10 @@ pub(crate) fn geom_overlap(a: &Geom, ax: f64, ay: f64, b: &Geom, bx: f64, by: f6
 }
 
 // ---------------------------------------------------------------------------
-// Rasterization (stage C): mask / inner_mask cell verdicts on the half-unit
-// lattice.  The union geometry itself is still CONSTRUCTED by shapely
-// (seam vertices are GEOS products); this code only replaces the per-cell
-// predicates -- exact touch-inclusive intersects for the conservative
-// mask, exact contains_properly (cell strictly inside the interior) for
-// the aggressive mask -- so verdicts are bit-identical to
-// shapely.intersects / shapely.contains_properly on the same geometry.
+// Rasterization: mask / inner_mask cell verdicts on the half-unit lattice
+// for a union built by GEOS. The conservative mask marks cells that touch
+// or intersect the union; the aggressive mask marks cells strictly inside
+// its interior.
 // ---------------------------------------------------------------------------
 
 // Closed segment-set of the geometry boundary meets the closed axis box?

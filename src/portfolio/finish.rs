@@ -1,26 +1,22 @@
-use crate::{
-    search::{bay_move_chain, lns, repair},
-    selector::Portfolio,
-    worker::*,
-};
+use crate::{search::lns, worker::*};
 use anyhow::Result;
 use std::thread;
 
 /// Each lane gets the same incumbent. The merge is deterministic under ties.
-fn parallel_lns(w: &mut Worker, l: Limit, qd: bool) -> Result<()> {
+pub(super) fn parallel_lns(w: &mut Worker, l: Budget, qd: bool) -> Result<()> {
     if !w.available(l) {
         return Ok(());
     }
-    let p = w.p;
+    let p = w.problem;
     let start = &w.best;
-    let config = &w.trace.config;
-    let start_step = w.trace.steps;
+    let config = w.config;
+    let start_step = w.steps;
     let stage = if qd { "qd_lns" } else { "lns" };
     let rows = thread::scope(|scope| {
         let handles: Vec<_> = (0..4)
             .map(|id| {
                 scope.spawn(move || -> Result<_> {
-                    let mut cfg = config.clone();
+                    let mut cfg = config;
                     cfg.id = id;
                     cfg.seed = cfg
                         .seed
@@ -34,9 +30,14 @@ fn parallel_lns(w: &mut Worker, l: Limit, qd: bool) -> Result<()> {
                             plan: None,
                         }),
                     )?;
-                    lane.trace.steps = start_step;
-                    lns::run(&mut lane, l, qd);
-                    Ok((lane.best, lane.trace.steps))
+                    lane.steps = start_step;
+                    let mode = if qd {
+                        lns::Mode::QualityDiversity { first_operator: id }
+                    } else {
+                        lns::Mode::Standard
+                    };
+                    lns::run(&mut lane, l, mode);
+                    Ok((lane.best, lane.steps))
                 })
             })
             .collect();
@@ -46,33 +47,9 @@ fn parallel_lns(w: &mut Worker, l: Limit, qd: bool) -> Result<()> {
             .collect::<Result<Vec<_>>>()
     })?;
     for (c, steps) in rows {
-        w.trace.steps = w.trace.steps.max(steps);
+        w.steps = w.steps.max(steps);
         w.offer(&c, stage);
     }
     w.progress(stage);
-    Ok(())
-}
-
-pub fn run(w: &mut Worker, portfolio: Portfolio, l: Limit) -> Result<()> {
-    if !w.available(l) {
-        return Ok(());
-    }
-    match portfolio {
-        Portfolio::VeryHighDemand => {
-            bay_move_chain::run(w, w.fraction(l, 0.2));
-            parallel_lns(w, w.fraction(l, 0.3), true)?;
-            parallel_lns(w, l, false)?;
-        }
-        Portfolio::HighDemand => {
-            // Window enumeration itself takes time before CP-SAT can honor its limit.
-            // Preserve the reference admission threshold in wall-clock mode.
-            if l.remaining() > 24.0 {
-                repair::window(w, w.fraction(l, 0.7))?;
-            }
-            bay_move_chain::run(w, l);
-        }
-        Portfolio::ModerateDemand => bay_move_chain::run(w, l),
-        Portfolio::LowDemand => (),
-    }
     Ok(())
 }

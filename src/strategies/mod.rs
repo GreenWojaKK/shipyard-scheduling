@@ -1,26 +1,40 @@
+pub(crate) mod expanding;
 mod heavy;
 mod light;
 mod medium;
 use crate::{
-    search::{lns, reinsertion_sweep, repair},
+    search::{alap, lns, reassignment, reinsertion},
     selector::Strategy,
     worker::*,
 };
 use anyhow::Result;
-pub fn run(w: &mut Worker, l: Limit) -> Result<()> {
-    match w.trace.strategy {
+
+pub fn run(w: &mut Worker, l: Budget) -> Result<()> {
+    match w.strategy {
         Strategy::Light => light::run(w, l),
         Strategy::Medium => medium::run(w, l),
         Strategy::Heavy => heavy::run(w, l),
+        Strategy::Expanding => anyhow::bail!("expanding requires the shared horizon driver"),
     }
 }
 
-fn improve(w: &mut Worker, l: Limit) -> Result<()> {
-    let bay_budget = w.fraction(l, 0.2);
-    if l.remaining() <= 25.0 || !repair::reassign_bays(w, bay_budget)? {
-        let local = w.fraction(l, 0.9);
-        lns::run(w, local, false);
+fn follow_up(w: &mut Worker, l: Budget) -> Result<()> {
+    match w.config.follow_up {
+        FollowUp::Alap => {
+            alap::run(w, l);
+            return Ok(());
+        }
+        FollowUp::Lns => {
+            lns::run(w, l, lns::Mode::Standard);
+            return Ok(());
+        }
+        FollowUp::Improve => {}
     }
-    reinsertion_sweep(w, l);
+    let bay_budget = w.fraction(l, 0.2);
+    if l.remaining() <= 25.0 || !reassignment::reassign_bays(w, bay_budget)? {
+        let local = w.fraction(l, 0.9);
+        lns::run(w, local, lns::Mode::Standard);
+    }
+    reinsertion::run(w, l);
     Ok(())
 }

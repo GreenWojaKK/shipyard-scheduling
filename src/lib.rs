@@ -1,13 +1,18 @@
 //! Block placement and crane scheduling.
 mod cpsat;
+#[cfg(feature = "crossover")]
+pub mod crossover;
 mod geometry;
 pub mod model;
 mod native;
 mod placement;
 mod planning;
 mod portfolio;
+mod prepare;
 mod scheduling;
 mod search;
+#[cfg(feature = "l2o")]
+pub use search::annealing::{ranking, replay};
 pub mod selector;
 mod strategies;
 mod worker;
@@ -16,7 +21,7 @@ use model::*;
 use selector::{Portfolio, Strategy};
 use serde::Serialize;
 use std::time::Instant;
-use worker::{Limit, Trace, Worker};
+use worker::{Budget, Trace, Worker, WorkerConfig};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum CpSat {
@@ -28,7 +33,13 @@ pub enum CpSat {
 
 #[derive(Clone, Debug)]
 pub struct Options {
+    #[cfg(feature = "l2o")]
+    pub removal: ranking::Removal,
+    #[cfg(feature = "l2o")]
+    pub snapshots: Option<std::path::PathBuf>,
     pub strategy: Option<Strategy>,
+    pub plan_seconds: Option<f64>,
+    pub horizon_size: Option<usize>,
     pub portfolio: Option<Portfolio>,
     pub workers: usize,
     pub seconds: f64,
@@ -37,10 +48,17 @@ pub struct Options {
     pub cpsat: CpSat,
     pub lr_rounds: Option<usize>,
 }
+
 impl Default for Options {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "l2o")]
+            removal: Default::default(),
+            #[cfg(feature = "l2o")]
+            snapshots: None,
             strategy: None,
+            plan_seconds: None,
+            horizon_size: None,
             portfolio: None,
             workers: 1,
             seconds: 60.,
@@ -51,6 +69,7 @@ impl Default for Options {
         }
     }
 }
+
 #[derive(Debug, Serialize)]
 pub struct Solution {
     pub operations: Operations,
@@ -73,9 +92,34 @@ pub fn solve(instance: &Instance, opts: &Options) -> Result<Solution> {
         matches!(opts.workers, 1 | 4),
         "choose 1 worker or 4 portfolio workers"
     );
+    let expanding = opts.strategy == Some(Strategy::Expanding);
+    #[cfg(feature = "l2o")]
     ensure!(
-        opts.workers == 1 || opts.strategy.is_none(),
-        "a forced strategy is for a single worker"
+        opts.snapshots.is_none() || expanding,
+        "snapshots require expanding"
+    );
+    #[cfg(feature = "l2o")]
+    ensure!(
+        matches!(opts.removal, ranking::Removal::Original)
+            || (expanding && opts.snapshots.is_none()),
+        "removal ranking requires expanding without snapshots"
+    );
+    ensure!(
+        opts.plan_seconds
+            .is_none_or(|t| expanding && opts.steps.is_none() && t > 0. && t <= 31536000.),
+        "--plan-seconds requires timed expanding and a positive budget of at most one year"
+    );
+    ensure!(
+        opts.workers == 1 || opts.strategy.is_none() || expanding,
+        "only expanding can be forced with four workers"
+    );
+    ensure!(
+        opts.horizon_size.is_none() || (expanding && opts.horizon_size != Some(0)),
+        "--horizon-size requires --strategy expanding and a positive size"
+    );
+    ensure!(
+        !expanding || opts.portfolio.is_none(),
+        "expanding cannot be combined with a demand portfolio"
     );
     ensure!(
         opts.workers == 4 || opts.portfolio.is_none(),
@@ -86,32 +130,42 @@ pub fn solve(instance: &Instance, opts: &Options) -> Result<Solution> {
         "--lr-rounds requires --strategy medium"
     );
     let now = Instant::now();
-    let p = geometry::prepare::prepare(instance)?;
+    let normalized;
+    let instance = if expanding {
+        normalized = prepare::anchored(instance)?;
+        &normalized
+    } else {
+        instance
+    };
+    let p = prepare::prepare(instance)?;
     let (sat, warning) = match opts.cpsat {
         CpSat::Off => (None, None),
-        mode => match cpsat::Sat::load() {
+        mode => match cpsat::CpSatSolver::load() {
             Ok(s) => (Some(s), None),
             Err(e) if mode == CpSat::Auto => (None, Some(e.to_string())),
             Err(e) => return Err(e),
         },
     };
-    let limit = Limit::from_options(opts.seconds, opts.steps);
-    let portfolio = (opts.workers == 4).then(|| {
+    let limit = Budget::from_options(opts.seconds, opts.steps);
+    let portfolio = (opts.workers == 4 && !expanding).then(|| {
         opts.portfolio
             .unwrap_or_else(|| selector::select_portfolio(p.demand_ratio))
     });
-    let (best, traces, winner) = if let Some(portfolio) = portfolio {
+    let (best, traces, winner) = if expanding {
+        strategies::expanding::run(&p, opts, limit)?
+    } else if let Some(portfolio) = portfolio {
         portfolio::runner::run(&p, opts, limit, portfolio, sat.as_ref())?
     } else {
-        let mut config = portfolio::config::WorkerConfig::new(0, opts.seed, opts.strategy);
-        config.lr_rounds = opts.lr_rounds;
+        let mut config = WorkerConfig::new(0, opts.seed, opts.strategy);
+        config.lr.rounds = opts.lr_rounds;
         let mut w = Worker::start(&p, config, sat.as_ref(), None)?;
         strategies::run(&mut w, limit)?;
-        (w.best, vec![w.trace], 0)
+        let (best, trace) = w.finish();
+        (best, vec![trace], 0)
     };
     let (_, operations) = scheduling::retime(
         &p,
-        &mut p.engine.clone(),
+        &mut geometry::CollisionCache::default(),
         best.layout,
         scheduling::Timing::Keep,
     )?;

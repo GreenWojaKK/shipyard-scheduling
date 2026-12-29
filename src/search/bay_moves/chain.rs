@@ -1,12 +1,13 @@
 use super::ranked_moves;
 use crate::worker::*;
 use std::collections::VecDeque;
+
 /// Expand a forced bay change by up to two supporting moves.
-pub fn run(w: &mut Worker, l: Limit) {
+pub fn run(w: &mut Worker, l: Budget) {
     while w.available(l) {
         let a = w.best.layout.clone();
         let initial = w.best.score.objective;
-        let ranked = ranked_moves(w.p, &a, w.trace.config.seed);
+        let ranked = ranked_moves(w.problem, &a, w.config.seed);
         for &anchor in ranked.iter().take(12) {
             if !w.available(l) {
                 break;

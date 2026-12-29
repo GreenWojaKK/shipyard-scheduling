@@ -1,15 +1,15 @@
-use crate::{placement::order, worker::*};
-pub fn run(w: &mut Worker, l: Limit) {
+use crate::{
+    placement::{order, PlacementRequest},
+    worker::*,
+};
+
+pub fn run(w: &mut Worker, l: Budget) {
     let mut pass = 0;
     while w.available(l) && pass < 400 {
-        let k = if w.trace.config.scout_rank == 0 {
-            pass
-        } else {
-            pass + 4
-        };
-        let ids = order::order(w.p, k, &mut w.rng);
+        let k = pass + w.config.multi_start.first_pass;
+        let ids = order::order(w.problem, k, &mut w.rng);
         pass += 1;
-        let Some(a) = w.insert(l, &ids, None, None, false) else {
+        let Some(a) = w.insert(l, PlacementRequest::new(&ids, w.config.top_k)) else {
             continue;
         };
         if let Some(c) = w.evaluate(a) {
